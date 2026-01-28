@@ -60,10 +60,16 @@
     <ul></ul>
 </section>
 
+<section id="ft">
+    <h2>Financial Times</h2>
+    <ul></ul>
+</section>
+
 <script>
 const feeds = {
     bbc: "http://feeds.bbci.co.uk/news/rss.xml",
     aj: "https://www.aljazeera.com/xml/rss/all.xml",
+    ft: "https://www.ft.com/?format=rss",
 };
 
 function loadFeed(sectionId, url) {
@@ -86,9 +92,11 @@ function loadFeed(sectionId, url) {
 
 loadFeed("bbc", feeds.bbc);
 loadFeed("aj", feeds.aj);
+loadFeed("ft", feeds.ft);
 </script>
 
 </body>
 
 </html>
+
 
