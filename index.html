@@ -43,41 +43,253 @@
     }
     a:hover {
         text-decoration: underline;
-    }
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Minimal News Digest</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: sans-serif; background: #f9f9f9; margin: 0; padding: 0; line-height: 1.4; }
+  header { background:#333; color:#fff; padding:10px; }
+  h1 { font-size: 1.2em; text-align:center; margin:0; }
+  .controls { display:flex; gap:12px; justify-content:center; align-items:center; margin-top:8px; font-size: 0.95em; }
+  .controls label { cursor:pointer; user-select:none; }
+  section { padding: 10px; border-bottom: 1px solid #ddd; }
+  h2 { font-size: 1em; margin-top: 0; color: #444; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { margin-bottom: 6px; }
+  a { text-decoration: none; color: #0066cc; }
+  a:hover { text-decoration: underline; }
+  .muted { color:#777; font-size:0.95em; }
 </style>
 </head>
 <body>
 
-<h1>Today's Headlines</h1>
+<header>
+  <h1>Today's Headlines</h1>
+  <div class="controls" role="group" aria-label="Importance filter">
+    <span class="muted">Filter:</span>
+    <label><input type="radio" name="mode" value="strict"> Strict</label>
+    <label><input type="radio" name="mode" value="balanced"> Balanced</label>
+  </div>
+</header>
 
 <section id="bbc">
-    <h2>BBC News</h2>
-    <ul></ul>
+  <h2>BBC News</h2>
+  <ul></ul>
 </section>
 
 <section id="aj">
-    <h2>Al Jazeera</h2>
-    <ul></ul>
+  <h2>Al Jazeera</h2>
+  <ul></ul>
 </section>
 
 <section id="ft">
-    <h2>Financial Times</h2>
-    <ul></ul>
+  <h2>Financial Times</h2>
+  <ul></ul>
 </section>
 
 <script>
 const feeds = {
-    bbc: "http://feeds.bbci.co.uk/news/rss.xml",
-    aj: "https://www.aljazeera.com/xml/rss/all.xml",
-    ft: "https://www.ft.com/?format=rss",
+  bbc: "http://feeds.bbci.co.uk/news/rss.xml",
+  aj: "https://www.aljazeera.com/xml/rss/all.xml",
+  ft: "https://www.ft.com/?format=rss",
 };
 
-function loadFeed(sectionId, url) {
-    const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`;
-    fetch(apiUrl)
-        .then(response => response.json())
-        .then(data => {
-            const list = document.querySelector(`#${sectionId} ul`);
+const HARD_EXCLUDE = [
+  // sex / porn-ish
+  "sex", "sexual", "onlyfans", "porn", "pornography", "escort",
+  // celebrity / entertainment
+  "celebrity", "influencer", "oscars", "grammy", "hollywood",
+  "movie", "film", "tv", "reality tv", "netflix", "tiktok", "youtube",
+  // royals
+  "royal", "royals", "prince", "princess", "king charles", "kate middleton", "meghan markle",
+  // gen z discourse / vibes news
+  "gen z", "millennial", "boomer", "dating trend", "toxic", "situationship",
+];
+
+const HIGH_IMPACT = [
+  // conflict / security
+  "war", "invasion", "ceasefire", "missile", "airstrike", "attack", "terror", "hostage", "military",
+  // government / democracy / law
+  "election", "coup", "parliament", "congress", "senate", "bill", "law", "ban",
+  "supreme court", "court", "ruling", "indictment", "arrested", "sanction", "sanctions",
+  // disasters / public safety / health
+  "earthquake", "wildfire", "hurricane", "flood", "tsunami", "evacuation",
+  "outbreak", "pandemic", "public health",
+  // climate / energy system-level
+  "climate", "heatwave", "drought", "water crisis", "blackout", "power outage", "grid",
+  // major cyber / infra
+  "cyberattack", "ransomware", "data breach", "critical infrastructure",
+];
+
+const DEEP_REPORTING = [
+  "investigation", "investigates", "exposé", "expose", "exclusive", "leak", "leaked",
+  "audit", "report finds", "documents show", "whistleblower",
+  "long read", "special report", "in depth", "behind the scenes",
+];
+
+const DATA_DROP = [
+  "cpi", "inflation rate", "jobs report", "unemployment rate",
+  "interest rate", "rate decision", "basis points",
+  "gdp", "pmi", "central bank", "fed", "ecb", "bank of england",
+];
+
+const ANALYSIS_MARKERS = [
+  "analysis", "explained", "what it means", "why", "how", "guide", "deep dive", "in context",
+];
+
+function stripHtml(s) {
+  return (s || "").replace(/<[^>]*>/g, " ");
+}
+function textOf(item) {
+  return stripHtml(`${item.title || ""} ${item.description || ""}`).toLowerCase();
+}
+function hasAny(text, phrases) {
+  return phrases.some(p => text.includes(p));
+}
+
+function scoreItem(item) {
+  const text = textOf(item);
+  let score = 0;
+
+  if (hasAny(text, HARD_EXCLUDE)) return -999;
+
+  if (hasAny(text, HIGH_IMPACT)) score += 6;
+  if (hasAny(text, DEEP_REPORTING)) score += 5;
+
+  const isDataDrop = hasAny(text, DATA_DROP);
+  const isAnalysis = hasAny(text, ANALYSIS_MARKERS);
+  if (isDataDrop && !isAnalysis) score -= 7;
+  if (isDataDrop && isAnalysis) score += 2;
+
+  // Mild bias: FT tends to be analysis-heavy.
+  if ((item.link || "").includes("ft.com")) score += 1;
+
+  if ((item.title || "").length < 35) score -= 1;
+
+  return score;
+}
+
+// Mode config
+const MODE_CONFIG = {
+  strict: {
+    // require meaningful signal + stricter threshold
+    minScore: 7,
+    requireSignal: true,
+    // strict requires high-impact OR deep-reporting; but if it's only deep-reporting, keep threshold strict.
+    allowDeepOnly: true,
+  },
+  balanced: {
+    // allow a bit more through, but still filtered hard
+    minScore: 5,
+    requireSignal: true,
+    allowDeepOnly: true,
+  }
+};
+
+function keepItem(item, mode) {
+  const cfg = MODE_CONFIG[mode] || MODE_CONFIG.strict;
+  const text = textOf(item);
+  const score = scoreItem(item);
+  if (score <= -100) return false;
+
+  const hasImpact = hasAny(text, HIGH_IMPACT);
+  const hasDeep = hasAny(text, DEEP_REPORTING);
+
+  if (cfg.requireSignal) {
+    if (cfg.allowDeepOnly) {
+      if (!hasImpact && !hasDeep) return false;
+    } else {
+      if (!hasImpact) return false;
+    }
+  }
+
+  return score >= cfg.minScore;
+}
+
+// In-memory cache so toggling doesn't refetch
+const feedCache = new Map(); // sectionId -> items array
+
+async function fetchFeedItems(url) {
+  const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`;
+  const res = await fetch(apiUrl);
+  const data = await res.json();
+  return (data.items || []);
+}
+
+function renderSection(sectionId, mode) {
+  const list = document.querySelector(`#${sectionId} ul`);
+  list.innerHTML = "";
+
+  const items = (feedCache.get(sectionId) || [])
+    .map(item => ({ ...item, _score: scoreItem(item) }))
+    .filter(item => keepItem(item, mode))
+    .sort((a, b) => b._score - a._score)
+    .slice(0, 5);
+
+  if (items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = "No high-signal stories right now.";
+    list.appendChild(li);
+    return;
+  }
+
+  for (const item of items) {
+    const li = document.createElement("li");
+    li.innerHTML = `<a href="${item.link}" target="_blank" rel="noopener noreferrer">${item.title}</a>`;
+    list.appendChild(li);
+  }
+}
+
+function renderAll(mode) {
+  renderSection("bbc", mode);
+  renderSection("aj", mode);
+  renderSection("ft", mode);
+}
+
+function getMode() {
+  return localStorage.getItem("mn_mode") || "strict";
+}
+function setMode(mode) {
+  localStorage.setItem("mn_mode", mode);
+}
+
+async function init() {
+  // init radio UI
+  const mode = getMode();
+  const radios = document.querySelectorAll('input[name="mode"]');
+  radios.forEach(r => { r.checked = (r.value === mode); });
+
+  radios.forEach(radio => {
+    radio.addEventListener("change", (e) => {
+      const newMode = e.target.value;
+      setMode(newMode);
+      renderAll(newMode);
+    });
+  });
+
+  // fetch + cache, then render
+  await Promise.all(Object.entries(feeds).map(async ([sectionId, url]) => {
+    try {
+      const items = await fetchFeedItems(url);
+      feedCache.set(sectionId, items);
+    } catch (err) {
+      console.error(`Error loading ${sectionId} feed:`, err);
+      feedCache.set(sectionId, []);
+    }
+  }));
+
+  renderAll(mode);
+}
+
+init();
+</script>
+
+</body>
+</html> ul`);
             list.innerHTML = "";
             data.items.slice(0, 3).forEach(item => {
                 const li = document.createElement("li");
