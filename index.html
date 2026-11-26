@@ -5,98 +5,169 @@
 <title>Minimal News Digest</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-    body {
-        font-family: sans-serif;
-        background: #f9f9f9;
-        margin: 0;
-        padding: 0;
-        line-height: 1.4;
-    }
-    h1 {
-        font-size: 1.2em;
-        text-align: center;
-        background: #333;
-        color: white;
-        padding: 10px;
-        margin: 0;
-    }
-    section {
-        padding: 10px;
-        border-bottom: 1px solid #ddd;
-    }
-    h2 {
-        font-size: 1em;
-        margin-top: 0;
-        color: #444;
-    }
-    ul {
-        list-style: none;
-        padding: 0;
-        margin: 0;
-    }
-    li {
-        margin-bottom: 6px;
-    }
-    a {
-        text-decoration: none;
-        color: #0066cc;
-    }
-    a:hover {
-        text-decoration: underline;
-    }
+    body { font-family: sans-serif; background: #f9f9f9; margin: 0; padding: 0; line-height: 1.4; }
+    h1 { font-size: 1.2em; text-align: center; background: #333; color: white; padding: 10px; margin: 0; }
+    section { padding: 10px; border-bottom: 1px solid #ddd; }
+    h2 { font-size: 1em; margin-top: 0; color: #444; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    li { margin-bottom: 6px; }
+    a { text-decoration: none; color: #0066cc; }
+    a:hover { text-decoration: underline; }
+    #note { text-align: center; font-size: 0.75em; color: #777; padding: 12px; }
+    #app { display: none; }
 </style>
 </head>
 <body>
 
-<h1>Today's Headlines</h1>
+<div id="app">
+    <h1>Today's Headlines</h1>
 
-<section id="bbc">
-    <h2>BBC News</h2>
-    <ul></ul>
-</section>
+    <section id="bbc"><h2>BBC News</h2><ul></ul></section>
+    <section id="aj"><h2>Al Jazeera</h2><ul></ul></section>
+    <section id="ft"><h2>Financial Times</h2><ul></ul></section>
 
-<section id="aj">
-    <h2>Al Jazeera</h2>
-    <ul></ul>
-</section>
-
-<section id="ft">
-    <h2>Financial Times</h2>
-    <ul></ul>
-</section>
+    <div id="note"></div>
+</div>
 
 <script>
+// ---- Config ----
+const MORNING_HOUR = 9;   // 9 AM
+const EVENING_HOUR = 20;  // 8 PM
+const MAX_ACCESSES = 2;   // page loads allowed per block
+const STORAGE_KEY = "newsDigestState";
+
 const feeds = {
-    bbc: "http://feeds.bbci.co.uk/news/rss.xml",
+    bbc: "https://feeds.bbci.co.uk/news/rss.xml",
     aj: "https://www.aljazeera.com/xml/rss/all.xml",
-    ft: "https://www.ft.com/?format=rss",
+    ft: "https://www.ft.com/rss/home",
 };
 
-function loadFeed(sectionId, url) {
-    const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`;
-    fetch(apiUrl)
-        .then(response => response.json())
-        .then(data => {
-            const list = document.querySelector(`#${sectionId} ul`);
-            list.innerHTML = "";
-            data.items.slice(0, 1).forEach(item => {
-                const li = document.createElement("li");
-                li.innerHTML = `<a href="${item.link}" target="_blank">${item.title}</a>`;
-                list.appendChild(li);
-            });
-        })
-        .catch(err => {
-            console.error(`Error loading ${sectionId} feed:`, err);
-        });
+// ---- Time blocks ----
+function currentBlockStart() {
+    const d = new Date();
+    const h = d.getHours();
+    const s = new Date(d);
+    if (h >= EVENING_HOUR) {
+        s.setHours(EVENING_HOUR, 0, 0, 0);
+    } else if (h >= MORNING_HOUR) {
+        s.setHours(MORNING_HOUR, 0, 0, 0);
+    } else {
+        s.setDate(s.getDate() - 1);
+        s.setHours(EVENING_HOUR, 0, 0, 0);
+    }
+    return s;
 }
 
-loadFeed("bbc", feeds.bbc);
-loadFeed("aj", feeds.aj);
-loadFeed("ft", feeds.ft);
+function nextBlockStart(blockStart) {
+    const n = new Date(blockStart);
+    if (blockStart.getHours() === MORNING_HOUR) {
+        n.setHours(EVENING_HOUR, 0, 0, 0);
+    } else {
+        n.setDate(n.getDate() + 1);
+        n.setHours(MORNING_HOUR, 0, 0, 0);
+    }
+    return n;
+}
+
+// ---- Storage ----
+function loadState() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)); }
+    catch { return null; }
+}
+function saveState(state) {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+}
+
+// ---- Fetching ----
+async function viaRss2Json(url) {
+    const r = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`);
+    const d = await r.json();
+    if (d.status !== "ok") throw new Error(d.message || "rss2json error");
+    return d.items.map(i => ({ title: i.title, link: i.link }));
+}
+
+async function viaAllOrigins(url) {
+    const r = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`);
+    const xml = new DOMParser().parseFromString(await r.text(), "text/xml");
+    return [...xml.querySelectorAll("item")].map(i => ({
+        title: i.querySelector("title")?.textContent,
+        link: i.querySelector("link")?.textContent
+    }));
+}
+
+async function fetchFeed(url) {
+    try { return await viaRss2Json(url); }
+    catch (e) {
+        try { return await viaAllOrigins(url); }
+        catch (e2) { return []; }
+    }
+}
+
+// ---- Rendering ----
+function render(id, items) {
+    const list = document.querySelector(`#${id} ul`);
+    list.innerHTML = "";
+    if (!items || !items.length) {
+        list.innerHTML = "<li>Couldn't load</li>";
+        return;
+    }
+    items.slice(0, 1).forEach(item => {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = item.link;
+        a.target = "_blank";
+        a.textContent = item.title;
+        li.appendChild(a);
+        list.appendChild(li);
+    });
+}
+
+function renderNote(state, blockStart) {
+    const remaining = MAX_ACCESSES - state.count;
+    const next = nextBlockStart(blockStart)
+        .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    document.getElementById("note").textContent =
+        `Accesses remaining this block: ${remaining} of ${MAX_ACCESSES} · Fresh news at ${next}`;
+}
+
+// ---- Init ----
+async function init() {
+    const blockStart = currentBlockStart();
+    const blockId = blockStart.getTime();
+
+    let state = loadState();
+    if (!state || state.block !== blockId) {
+        state = { block: blockId, count: 0, cache: {} };
+    }
+
+    // Out of accesses: leave the page blank
+    if (state.count >= MAX_ACCESSES) {
+        document.body.style.background = "#fff";
+        return;
+    }
+
+    state.count++;
+    saveState(state);
+
+    document.getElementById("app").style.display = "block";
+    renderNote(state, blockStart);
+
+    await Promise.all(Object.entries(feeds).map(async ([id, url]) => {
+        // Use cached content for this block if we have it
+        if (state.cache[id] && state.cache[id].length) {
+            render(id, state.cache[id]);
+            return;
+        }
+        const items = await fetchFeed(url);
+        render(id, items);
+        if (items.length) state.cache[id] = items.slice(0, 1);
+    }));
+
+    saveState(state);
+}
+
+init();
 </script>
 
 </body>
-
 </html>
-
-
